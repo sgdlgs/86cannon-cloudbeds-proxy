@@ -983,8 +983,12 @@
       // Marks every day across the hovered span (not just the end date)
       // so the not-allowed cursor reads consistently as you move across
       // it, matching the local prototype's range-blocked behavior.
+      // Combined with ruleBlocked (computed further down) into a single
+      // toggle call below — not applied here directly, so that one
+      // doesn't have to read the class's own prior state back out (which
+      // would never be able to clear itself on a later render).
       var inPreviewSpan = !!previewCheckout && date >= state.checkin && date <= previewCheckout;
-      btn.classList.toggle("is-range-blocked", previewBlocked && inPreviewSpan);
+      var hoverBlocked = previewBlocked && inPreviewSpan;
 
       // Base availability, independent of the current checkin pick.
       var info = getCachedDayInfo(date);
@@ -1003,24 +1007,33 @@
       btn.disabled = disabled;
 
       // Not reachable as a checkout from the current checkin (earlier
-      // than it, a known sold-out night between, or the Friday/Saturday
-      // pairing rule) — shown unavailable, same as disabled, but the
-      // button stays clickable. Clicking one restarts the pick from there
-      // as a new checkin (see selectDate) rather than doing nothing: a
-      // checkin whose very next night is sold out would otherwise trap
-      // the guest, since every later date is an invalid checkout and
-      // every earlier date reads unavailable, with no click left that
-      // does anything. The weekend-pairing clause here (previously
-      // surfaced only via hover-preview, further down) is what gives a
-      // touch device — which never gets a hover state at all — the same
-      // up-front visual cue a desktop guest gets by hovering.
+      // than it, or a known sold-out night between) — shown unavailable,
+      // same as disabled, but the button stays clickable. Clicking one
+      // restarts the pick from there as a new checkin (see selectDate)
+      // rather than doing nothing: a checkin whose very next night is
+      // sold out would otherwise trap the guest, since every later date
+      // is an invalid checkout and every earlier date reads unavailable,
+      // with no click left that does anything.
       var unreachable = pickingCheckout && !flags.isStart && !disabled &&
-        (date < state.checkin ||
-          rangeHasUnavailableDay(state.checkin, date) ||
-          violatesWeekendPairing(state.checkin, date));
+        (date < state.checkin || rangeHasUnavailableDay(state.checkin, date));
+
+      // Blocked specifically by the Friday/Saturday pairing rule — kept
+      // separate from `unreachable` above on purpose (confirmed live,
+      // 2026-11-30: a guest flagged the shared strikethrough treatment as
+      // actively misleading here, since this night genuinely has
+      // availability and a real price — it's only unreachable as THIS
+      // particular checkout, not sold out). Gets the same not-allowed
+      // cursor and restart-as-new-checkin click behavior as `unreachable`
+      // (via is-range-blocked, already used for the hover-preview cursor
+      // elsewhere in this function) but never the sold-out/past visual
+      // treatment below, and its price still shows.
+      var ruleBlocked = pickingCheckout && !flags.isStart && !disabled &&
+        !unreachable && violatesWeekendPairing(state.checkin, date);
+      btn.classList.toggle("is-range-blocked", hoverBlocked || ruleBlocked);
 
       // Visual "looks unavailable" treatment — past, sold out (even when
       // still clickable as a checkout), or unreachable as a checkout.
+      // Deliberately excludes `ruleBlocked` — see above.
       var looksUnavailable = isPast || soldOut || unreachable;
       cell.classList.toggle("is-disabled", looksUnavailable && !showAsActive);
       numSpan.classList.toggle("is-disabled", looksUnavailable);
