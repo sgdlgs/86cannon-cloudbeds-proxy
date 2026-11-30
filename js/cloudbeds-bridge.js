@@ -1048,21 +1048,28 @@
 
     // A sold-out night already explains itself (the day's struck through),
     // but the weekend-pairing rule isn't visually obvious from the
-    // calendar alone. Shown proactively — as soon as a checkin whose
-    // weekday can actually trigger the rule is picked — rather than only
-    // once a blocked date is hovered: hover doesn't exist on a touch
-    // device, so a hover-only notice never reached mobile guests at all,
-    // who'd otherwise tap a blocked date (e.g. Sat checkout after a Fri
-    // checkin) and just see their start date silently jump with no
-    // explanation. Only Thursday/Friday/Saturday checkins can ever
-    // trigger this rule for a stay under 3 nights (confirmed against
-    // violatesWeekendPairing's own logic) — every other weekday is exempt
-    // for any reachable short checkout, so the notice would otherwise be
-    // noise most of the time.
-    var checkinWeekday = state.checkin ? state.checkin.getDay() : -1;
-    var checkinCanTriggerStayRule = state.weekendRuleEnabled &&
-      (checkinWeekday === 4 || checkinWeekday === 5 || checkinWeekday === 6);
-    els.stayRuleNotice.hidden = !(pickingCheckout && checkinCanTriggerStayRule);
+    // calendar alone. Per explicit request (2026-11-30): keep this purely
+    // reactive to hover on devices that actually have hover (desktop/
+    // mouse) — exactly the original behavior, only while a blocked date
+    // is being hovered — but on touch devices, which never get a hover
+    // state at all, show it proactively instead, as soon as a checkin
+    // whose weekday can even trigger the rule is picked. Without that
+    // branch, a mobile guest would tap a blocked date (e.g. Sat checkout
+    // after a Fri checkin) and just see their start date silently jump
+    // with no explanation — the original bug this was built to fix.
+    if (SUPPORTS_HOVER) {
+      var previewBlockedStayRule = !!previewCheckout && violatesWeekendPairing(state.checkin, previewCheckout);
+      els.stayRuleNotice.hidden = !(previewBlockedStayRule && previewBlocked);
+    } else {
+      // Only Thursday/Friday/Saturday checkins can ever trigger this rule
+      // for a stay under 3 nights (confirmed against violatesWeekendPairing's
+      // own logic) — every other weekday is exempt for any reachable short
+      // checkout, so the notice would otherwise be noise most of the time.
+      var checkinWeekday = state.checkin ? state.checkin.getDay() : -1;
+      var checkinCanTriggerStayRule = state.weekendRuleEnabled &&
+        (checkinWeekday === 4 || checkinWeekday === 5 || checkinWeekday === 6);
+      els.stayRuleNotice.hidden = !(pickingCheckout && checkinCanTriggerStayRule);
+    }
   }
 
   function setHoverPreview(date) {
