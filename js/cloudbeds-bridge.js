@@ -1796,14 +1796,19 @@
     fetch(WEEKEND_RULE_TOGGLE_URL, { credentials: "omit" })
       .then(function (res) { return res.ok ? res.text() : null; })
       .then(function (html) {
-        if (!html) return;
+        // A failed/empty response (network error, page missing) is the
+        // "can't tell" case — keep the fail-safe default. A successful
+        // response with the marker genuinely absent is NOT that case:
+        // confirmed live (2026-11-30) that Webflow's conditional
+        // visibility removes this whole element from the rendered HTML
+        // when the switch is off, rather than just emptying it — so
+        // "marker absent" is itself the real, positive "off" signal, not
+        // a failure to read one. Only a response Claude never got at all
+        // falls back to the default.
+        if (html === null) return;
         var doc = new DOMParser().parseFromString(html, "text/html");
         var marker = doc.querySelector(WEEKEND_RULE_MARKER_SELECTOR);
-        // No marker at all (page missing/renamed/restructured) is treated
-        // as "can't tell" — keep the fail-safe default rather than reading
-        // absence as "off".
-        if (!marker) return;
-        var enabled = marker.textContent.trim().length > 0;
+        var enabled = !!marker;
         if (enabled === state.weekendRuleEnabled) return;
         state.weekendRuleEnabled = enabled;
         // Only matters if a guest already has a checkin picked (toggle
