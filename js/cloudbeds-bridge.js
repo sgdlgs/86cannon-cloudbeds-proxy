@@ -77,6 +77,18 @@
   var WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   var MONTH_FMT = { month: "long", year: "numeric" };
 
+  // Confirmed live (2026-11-30): a tap on a touch device fires "mouseenter"
+  // as a one-off synthetic event with no matching "mouseleave" behind it
+  // (there's no pointer left hovering to generate one), so the hover-
+  // preview range-highlight from a barely-tapped day outside the current
+  // selection was getting stuck showing active until the next tap
+  // elsewhere. Feature-detecting real hover+precise-pointer input (not a
+  // screen-width breakpoint, so a touchscreen laptop with a mouse still
+  // gets hover) and never attaching the mouseenter listener at all on
+  // devices without it is simpler and more robust than trying to clean up
+  // a stuck preview after the fact.
+  var SUPPORTS_HOVER = !!(window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches);
+
   var state = {
     roomId: null,
     roomLabel: null,
@@ -630,15 +642,17 @@
       // browser re-resolves the hover target on mousedown, which would
       // trigger another rebuild between mousedown and mouseup, leaving
       // click with no consistent target to fire on.
-      btn.addEventListener("mouseenter", function (hoveredDate, dayBtn) {
-        return function () {
-          // A sold-out day can still carry a mouseenter listener (only
-          // past dates are excluded up front, before rate data exists) —
-          // guard here so hovering one can't preview a range through it.
-          if (dayBtn.disabled) return;
-          setHoverPreview(hoveredDate);
-        };
-      }(date, btn));
+      if (SUPPORTS_HOVER) {
+        btn.addEventListener("mouseenter", function (hoveredDate, dayBtn) {
+          return function () {
+            // A sold-out day can still carry a mouseenter listener (only
+            // past dates are excluded up front, before rate data exists) —
+            // guard here so hovering one can't preview a range through it.
+            if (dayBtn.disabled) return;
+            setHoverPreview(hoveredDate);
+          };
+        }(date, btn));
+      }
     }
 
     return cell;
@@ -922,7 +936,6 @@
       rangeHasUnavailableDay(state.checkin, previewCheckout) ||
       violatesWeekendPairing(state.checkin, previewCheckout)
     );
-    var previewBlockedStayRule = !!previewCheckout && violatesWeekendPairing(state.checkin, previewCheckout);
     // Not "today" despite the name below (matches buildDayCell's isPast) —
     // the same-day 2pm cutoff bumps this to tomorrow once it's passed; see
     // minSelectableCheckin().
@@ -984,15 +997,21 @@
       btn.disabled = disabled;
 
       // Not reachable as a checkout from the current checkin (earlier
-      // than it, or with a known sold-out night between) — shown
-      // unavailable, same as disabled, but the button stays clickable.
-      // Clicking one restarts the pick from there as a new checkin (see
-      // selectDate) rather than doing nothing: a checkin whose very next
-      // night is sold out would otherwise trap the guest, since every
-      // later date is an invalid checkout and every earlier date reads
-      // unavailable, with no click left that does anything.
+      // than it, a known sold-out night between, or the Friday/Saturday
+      // pairing rule) — shown unavailable, same as disabled, but the
+      // button stays clickable. Clicking one restarts the pick from there
+      // as a new checkin (see selectDate) rather than doing nothing: a
+      // checkin whose very next night is sold out would otherwise trap
+      // the guest, since every later date is an invalid checkout and
+      // every earlier date reads unavailable, with no click left that
+      // does anything. The weekend-pairing clause here (previously
+      // surfaced only via hover-preview, further down) is what gives a
+      // touch device — which never gets a hover state at all — the same
+      // up-front visual cue a desktop guest gets by hovering.
       var unreachable = pickingCheckout && !flags.isStart && !disabled &&
-        (date < state.checkin || rangeHasUnavailableDay(state.checkin, date));
+        (date < state.checkin ||
+          rangeHasUnavailableDay(state.checkin, date) ||
+          violatesWeekendPairing(state.checkin, date));
 
       // Visual "looks unavailable" treatment — past, sold out (even when
       // still clickable as a checkout), or unreachable as a checkout.
@@ -1009,9 +1028,20 @@
 
     // A sold-out night already explains itself (the day's struck through),
     // but the weekend-pairing rule isn't visually obvious from the
-    // calendar alone — only surface the notice when that's the specific
-    // reason this preview is blocked.
-    els.stayRuleNotice.hidden = !(previewBlockedStayRule && previewBlocked);
+    // calendar alone. Shown proactively — as soon as a checkin whose
+    // weekday can actually trigger the rule is picked — rather than only
+    // once a blocked date is hovered: hover doesn't exist on a touch
+    // device, so a hover-only notice never reached mobile guests at all,
+    // who'd otherwise tap a blocked date (e.g. Sat checkout after a Fri
+    // checkin) and just see their start date silently jump with no
+    // explanation. Only Thursday/Friday/Saturday checkins can ever
+    // trigger this rule for a stay under 3 nights (confirmed against
+    // violatesWeekendPairing's own logic) — every other weekday is exempt
+    // for any reachable short checkout, so the notice would otherwise be
+    // noise most of the time.
+    var checkinWeekday = state.checkin ? state.checkin.getDay() : -1;
+    var checkinCanTriggerStayRule = checkinWeekday === 4 || checkinWeekday === 5 || checkinWeekday === 6;
+    els.stayRuleNotice.hidden = !(pickingCheckout && checkinCanTriggerStayRule);
   }
 
   function setHoverPreview(date) {
