@@ -1030,6 +1030,7 @@
       var ruleBlocked = pickingCheckout && !flags.isStart && !disabled &&
         !unreachable && violatesWeekendPairing(state.checkin, date);
       btn.classList.toggle("is-range-blocked", hoverBlocked || ruleBlocked);
+      cell.classList.toggle("is-range-blocked", hoverBlocked || ruleBlocked);
 
       // Visual "looks unavailable" treatment — past, sold out (even when
       // still clickable as a checkout), or unreachable as a checkout.
