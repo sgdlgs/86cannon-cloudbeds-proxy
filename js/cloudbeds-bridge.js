@@ -106,7 +106,12 @@
     // Rate/availability responses keyed by "<YYYY-MM>|<roomId|all>", so
     // flipping back to a previously-viewed month or room doesn't refetch.
     rateCache: {},
-    rangeUnavailable: false
+    rangeUnavailable: false,
+    // Fail-safe default: matches today's always-on behavior, so a network
+    // hiccup or a misconfigured toggle page fails closed toward the
+    // existing rule rather than silently waiving it. See
+    // initWeekendRuleToggle() below for where this gets corrected.
+    weekendRuleEnabled: true
   };
 
   var els = {};
@@ -248,6 +253,7 @@
   // Friday and Saturday together... but if you stay three days, that rule
   // trumps."
   function violatesWeekendPairing(checkin, checkout) {
+    if (!state.weekendRuleEnabled) return false;
     if (nightsBetween(checkin, checkout) >= 3) return false;
 
     var touchesFriday = false;
@@ -1040,7 +1046,8 @@
     // for any reachable short checkout, so the notice would otherwise be
     // noise most of the time.
     var checkinWeekday = state.checkin ? state.checkin.getDay() : -1;
-    var checkinCanTriggerStayRule = checkinWeekday === 4 || checkinWeekday === 5 || checkinWeekday === 6;
+    var checkinCanTriggerStayRule = state.weekendRuleEnabled &&
+      (checkinWeekday === 4 || checkinWeekday === 5 || checkinWeekday === 6);
     els.stayRuleNotice.hidden = !(pickingCheckout && checkinCanTriggerStayRule);
   }
 
@@ -1764,6 +1771,54 @@
     setInterval(sync, 15000);
   }
 
+  // Lets a non-developer (Chantel) turn the Friday/Saturday weekend-pairing
+  // rule on or off herself, no code or Stevie involved: a Webflow CMS
+  // collection ("Booking Rules") holds one item with a Switch field,
+  // "Enforce Weekend Stay Rule." That field can't be bound directly onto
+  // any of the components this script already loads from (Webflow won't
+  // allow a CMS Collection List inside a reusable Component — confirmed
+  // live, 2026-11-30), so instead it's bound to a marker element on
+  // Webflow's own auto-generated collection-item page
+  // (/booking-rules/weekend-booking-rule, noindexed and unlinked — not
+  // meant for guests to land on, just a place for this one value to
+  // render as real HTML). This fetches that page once per page load and
+  // reads the marker's content: Webflow's conditional-visibility leaves
+  // it with text inside when the switch is on, empty when it's off.
+  //
+  // Deliberately NOT cached beyond the current page load (no
+  // sessionStorage/localStorage) — the whole point is that Chantel's
+  // toggle takes effect immediately on next publish, not after some
+  // stale cache expires.
+  var WEEKEND_RULE_TOGGLE_URL = "/booking-rules/weekend-booking-rule";
+  var WEEKEND_RULE_MARKER_SELECTOR = '[data-role="booking-rule-marker"]';
+
+  function initWeekendRuleToggle() {
+    fetch(WEEKEND_RULE_TOGGLE_URL, { credentials: "omit" })
+      .then(function (res) { return res.ok ? res.text() : null; })
+      .then(function (html) {
+        if (!html) return;
+        var doc = new DOMParser().parseFromString(html, "text/html");
+        var marker = doc.querySelector(WEEKEND_RULE_MARKER_SELECTOR);
+        // No marker at all (page missing/renamed/restructured) is treated
+        // as "can't tell" — keep the fail-safe default rather than reading
+        // absence as "off".
+        if (!marker) return;
+        var enabled = marker.textContent.trim().length > 0;
+        if (enabled === state.weekendRuleEnabled) return;
+        state.weekendRuleEnabled = enabled;
+        // Only matters if a guest already has a checkin picked (toggle
+        // page fetch races the guest's first click on a slow connection) —
+        // re-render so an in-progress pick reflects the real value instead
+        // of whatever the fail-safe default assumed.
+        if (state.checkin) {
+          renderCalendar();
+          renderFooterInfo();
+          updateAvailabilityWarning();
+        }
+      })
+      .catch(function () { /* network/parse failure — keep the fail-safe default */ });
+  }
+
   function init() {
     buildPanel();
     wireTriggers();
@@ -1773,6 +1828,7 @@
     initScrollLockSafetyNet();
     initLandingSearchAutoAdvance();
     initResumeIndicator();
+    initWeekendRuleToggle();
   }
 
   if (document.readyState === "loading") {
