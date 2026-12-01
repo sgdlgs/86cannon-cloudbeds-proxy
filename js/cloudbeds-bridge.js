@@ -1819,7 +1819,7 @@
   // from (Webflow won't allow a CMS Collection List inside a reusable
   // Component — confirmed live, 2026-11-30), so instead each is bound to
   // its own marker element on Webflow's own auto-generated collection-item
-  // page (/booking-rules/weekend-booking-rule, noindexed and unlinked —
+  // page (/booking-rules/rules, noindexed and unlinked —
   // not meant for guests to land on, just a place for these two values to
   // render as real HTML). This fetches that page once per page load and
   // reads both markers.
@@ -1828,7 +1828,7 @@
   // sessionStorage/localStorage) — the whole point is that Chantel's
   // changes take effect immediately on next publish, not after some stale
   // cache expires.
-  var BOOKING_RULES_PAGE_URL = "/booking-rules/weekend-booking-rule";
+  var BOOKING_RULES_PAGE_URL = "/booking-rules/rules";
   var WEEKEND_RULE_MARKER_SELECTOR = '[data-role="booking-rule-marker"]';
   var CUTOFF_TIME_MARKER_SELECTOR = '[data-role="cutoff-time-marker"]';
 
