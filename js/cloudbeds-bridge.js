@@ -89,6 +89,13 @@
   // a stuck preview after the fact.
   var SUPPORTS_HOVER = !!(window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches);
 
+  // Fail-safe default for the same-day check-in cutoff hour (property-
+  // local, 0-23) — see the longer comment by propertyNow()/
+  // minSelectableCheckin() below for why this exists at all. Declared up
+  // here, ahead of `state`, purely so state's own initializer can
+  // reference it instead of repeating the magic number.
+  var DEFAULT_SAME_DAY_CUTOFF_HOUR = 14; // 2:00 PM property-local time
+
   var state = {
     roomId: null,
     roomLabel: null,
@@ -110,8 +117,12 @@
     // Fail-safe default: matches today's always-on behavior, so a network
     // hiccup or a misconfigured toggle page fails closed toward the
     // existing rule rather than silently waiving it. See
-    // initWeekendRuleToggle() below for where this gets corrected.
-    weekendRuleEnabled: true
+    // initBookingRulesSync() below for where this gets corrected.
+    weekendRuleEnabled: true,
+    // Fail-safe default: the cutoff this script used before it was made
+    // CMS-editable. See initBookingRulesSync() below for where this gets
+    // corrected from Chantel's actual CMS selection.
+    sameDayCutoffHour: DEFAULT_SAME_DAY_CUTOFF_HOUR
   };
 
   var els = {};
@@ -185,8 +196,8 @@
     return new Date(date.getFullYear(), date.getMonth(), 1);
   }
 
-  // Cloudbeds stops accepting today as a brand-new check-in date at 2pm
-  // property-local time, even though the room's own inventory
+  // Cloudbeds stops accepting today as a brand-new check-in date at a
+  // property-local cutoff hour, even though the room's own inventory
   // (getRatePlans) keeps reporting today as available all day long —
   // confirmed live against the real Cloudbeds overlay. This cutoff is the
   // booking engine's own business rule, not something the rates API
@@ -194,8 +205,14 @@
   // against the PROPERTY's local clock (Charleston, SC), not the guest's
   // browser timezone — a guest browsing from across the country sees the
   // same cutoff Cloudbeds itself would apply to them.
+  //
+  // The hour itself is no longer hard-coded: Chantel sets it herself via
+  // the same code-free "Booking Rules" CMS item that holds the weekend-
+  // pairing switch (see initBookingRulesSync() below), picking from a
+  // fixed dropdown of on-the-hour times (e.g. "2:00pm") — so there's no
+  // free-text time format for her to get wrong, and no minute-level
+  // granularity this script needs to handle.
   var PROPERTY_TIMEZONE = "America/New_York";
-  var SAME_DAY_CUTOFF_HOUR = 14; // 2:00 PM property-local time
 
   function propertyNow() {
     var parts = new Intl.DateTimeFormat("en-US", {
@@ -220,7 +237,7 @@
   // either, so no separate "but allow it as checkout" case is needed.
   function minSelectableCheckin() {
     var now = propertyNow();
-    return now.hour >= SAME_DAY_CUTOFF_HOUR
+    return now.hour >= state.sameDayCutoffHour
       ? new Date(now.date.getFullYear(), now.date.getMonth(), now.date.getDate() + 1)
       : now.date;
   }
@@ -1792,57 +1809,87 @@
     setInterval(sync, 15000);
   }
 
-  // Lets a non-developer (Chantel) turn the Friday/Saturday weekend-pairing
-  // rule on or off herself, no code or Stevie involved: a Webflow CMS
-  // collection ("Booking Rules") holds one item with a Switch field,
-  // "Enforce Weekend Stay Rule." That field can't be bound directly onto
-  // any of the components this script already loads from (Webflow won't
-  // allow a CMS Collection List inside a reusable Component — confirmed
-  // live, 2026-11-30), so instead it's bound to a marker element on
-  // Webflow's own auto-generated collection-item page
-  // (/booking-rules/weekend-booking-rule, noindexed and unlinked — not
-  // meant for guests to land on, just a place for this one value to
+  // Lets a non-developer (Chantel) control two booking rules herself, no
+  // code or Stevie involved: a Webflow CMS collection ("Booking Rules")
+  // holds one item with a Switch field ("Enforce Weekend Stay Rule") and
+  // an Option field ("Same day booking cutoff time", a fixed dropdown of
+  // on-the-hour choices like "2:00pm" — a dropdown rather than free text
+  // so there's no time format for her to get wrong). Neither field can be
+  // bound directly onto any of the components this script already loads
+  // from (Webflow won't allow a CMS Collection List inside a reusable
+  // Component — confirmed live, 2026-11-30), so instead each is bound to
+  // its own marker element on Webflow's own auto-generated collection-item
+  // page (/booking-rules/weekend-booking-rule, noindexed and unlinked —
+  // not meant for guests to land on, just a place for these two values to
   // render as real HTML). This fetches that page once per page load and
-  // reads the marker's content: Webflow's conditional-visibility leaves
-  // it with text inside when the switch is on, empty when it's off.
+  // reads both markers.
   //
   // Deliberately NOT cached beyond the current page load (no
   // sessionStorage/localStorage) — the whole point is that Chantel's
-  // toggle takes effect immediately on next publish, not after some
-  // stale cache expires.
-  var WEEKEND_RULE_TOGGLE_URL = "/booking-rules/weekend-booking-rule";
+  // changes take effect immediately on next publish, not after some stale
+  // cache expires.
+  var BOOKING_RULES_PAGE_URL = "/booking-rules/weekend-booking-rule";
   var WEEKEND_RULE_MARKER_SELECTOR = '[data-role="booking-rule-marker"]';
+  var CUTOFF_TIME_MARKER_SELECTOR = '[data-role="cutoff-time-marker"]';
 
-  function initWeekendRuleToggle() {
-    fetch(WEEKEND_RULE_TOGGLE_URL, { credentials: "omit" })
+  // Parses the cutoff marker's rendered text — one of the Option field's
+  // own fixed choices ("9:00am".."5:00pm", always on the hour) — into a
+  // 0-23 property-local hour. Written a bit more forgivingly than that
+  // fixed list strictly requires (optional space before am/pm, optional
+  // ":00", case-insensitive) since it costs nothing and isn't tied to
+  // exactly how Webflow renders the option text. Returns null on anything
+  // that doesn't parse, which the caller treats as "keep current value."
+  function parseCutoffHour(text) {
+    if (!text) return null;
+    var match = /^(\d{1,2})(?::(\d{2}))?\s*([ap]m)$/i.exec(text.trim());
+    if (!match) return null;
+    var hour = parseInt(match[1], 10);
+    var minutes = match[2] ? parseInt(match[2], 10) : 0;
+    var isPM = /p/i.test(match[3]);
+    if (hour < 1 || hour > 12 || minutes !== 0) return null;
+    if (hour === 12) hour = 0;
+    return isPM ? hour + 12 : hour;
+  }
+
+  function initBookingRulesSync() {
+    fetch(BOOKING_RULES_PAGE_URL, { credentials: "omit" })
       .then(function (res) { return res.ok ? res.text() : null; })
       .then(function (html) {
         // A failed/empty response (network error, page missing) is the
-        // "can't tell" case — keep the fail-safe default. A successful
-        // response with the marker genuinely absent is NOT that case:
-        // confirmed live (2026-11-30) that Webflow's conditional
-        // visibility removes this whole element from the rendered HTML
-        // when the switch is off, rather than just emptying it — so
-        // "marker absent" is itself the real, positive "off" signal, not
-        // a failure to read one. Only a response Claude never got at all
-        // falls back to the default.
+        // "can't tell" case — keep the fail-safe defaults for both
+        // values. A successful response with the weekend-rule marker
+        // genuinely absent is NOT that case: confirmed live (2026-11-30)
+        // that Webflow's conditional visibility removes this whole
+        // element from the rendered HTML when the switch is off, rather
+        // than just emptying it — so "marker absent" is itself the real,
+        // positive "off" signal, not a failure to read one. Only a
+        // response Claude never got at all falls back to the default.
         if (html === null) return;
         var doc = new DOMParser().parseFromString(html, "text/html");
         var marker = doc.querySelector(WEEKEND_RULE_MARKER_SELECTOR);
         var enabled = !!marker;
-        if (enabled === state.weekendRuleEnabled) return;
+
+        var cutoffMarker = doc.querySelector(CUTOFF_TIME_MARKER_SELECTOR);
+        var parsedCutoffHour = cutoffMarker ? parseCutoffHour(cutoffMarker.textContent) : null;
+
+        var weekendRuleChanged = enabled !== state.weekendRuleEnabled;
+        var cutoffChanged = parsedCutoffHour !== null && parsedCutoffHour !== state.sameDayCutoffHour;
+        if (!weekendRuleChanged && !cutoffChanged) return;
+
         state.weekendRuleEnabled = enabled;
+        if (parsedCutoffHour !== null) state.sameDayCutoffHour = parsedCutoffHour;
+
         // Only matters if a guest already has a checkin picked (toggle
         // page fetch races the guest's first click on a slow connection) —
-        // re-render so an in-progress pick reflects the real value instead
-        // of whatever the fail-safe default assumed.
+        // re-render so an in-progress pick reflects the real values
+        // instead of whatever the fail-safe defaults assumed.
         if (state.checkin) {
           renderCalendar();
           renderFooterInfo();
           updateAvailabilityWarning();
         }
       })
-      .catch(function () { /* network/parse failure — keep the fail-safe default */ });
+      .catch(function () { /* network/parse failure — keep the fail-safe defaults */ });
   }
 
   function init() {
@@ -1854,7 +1901,7 @@
     initScrollLockSafetyNet();
     initLandingSearchAutoAdvance();
     initResumeIndicator();
-    initWeekendRuleToggle();
+    initBookingRulesSync();
   }
 
   if (document.readyState === "loading") {
