@@ -1066,6 +1066,33 @@
 
       var date = fromISO(cell.dataset.iso);
       var flags = computeRangeFlags(date);
+
+      // Base availability, independent of the current checkin pick.
+      var info = getCachedDayInfo(date);
+      var isPast = date < today;
+      var soldOut = !!info && info.available === false;
+      // Cloudbeds' own per-date arrival/departure restrictions (see
+      // isClosedToArrival/isClosedToDeparture) — unlike soldOut, these say
+      // nothing about whether the night itself can be occupied, only
+      // whether a stay can START or END on it.
+      var arrivalBlocked = isClosedToArrival(date);
+
+      // An arrival-blocked day (e.g. 86 Cannon's Dec 25 holiday blackout)
+      // can never legitimately become a checkin OR a checkout — selectDate
+      // refuses both — so the ONLY active state it should ever show is
+      // mid-stay, and only once a checkin AND checkout are both actually
+      // committed (per 86 Cannon, 2026-12-07: it must stay is-soft-blocked
+      // since it can't be selected, and only look active once it's in the
+      // middle of a successfully selected range). A hover preview doesn't
+      // count — committedMid checks state.checkout itself, never
+      // previewCheckout, so hovering a valid later checkout doesn't light
+      // this day up until that checkout is actually clicked.
+      var committedMid = !!(state.checkin && state.checkout &&
+        date > state.checkin && date < state.checkout);
+      if (arrivalBlocked) {
+        flags = { isStart: false, isEnd: false, inRange: committedMid };
+      }
+
       // The preview still colors normally even when blocked — the
       // not-allowed cursor set below is what tells the user it can't be
       // picked, not a missing highlight.
@@ -1094,16 +1121,6 @@
       var inPreviewSpan = !!previewCheckout && date >= state.checkin && date <= previewCheckout;
       var hoverBlocked = previewBlocked && inPreviewSpan;
 
-      // Base availability, independent of the current checkin pick.
-      var info = getCachedDayInfo(date);
-      var isPast = date < today;
-      var soldOut = !!info && info.available === false;
-      // Cloudbeds' own per-date arrival/departure restrictions (see
-      // isClosedToArrival/isClosedToDeparture) — unlike soldOut, these say
-      // nothing about whether the night itself can be occupied, only
-      // whether a stay can START or END on it.
-      var arrivalBlocked = isClosedToArrival(date);
-
       // A sold-out night only rules a date out as the start of a stay, or
       // as a night in the middle of one — not as the checkout. The guest
       // departs that morning and never occupies that night, so it has to
@@ -1127,8 +1144,10 @@
       // rather than doing nothing: a checkin whose very next night is
       // sold out would otherwise trap the guest, since every later date
       // is an invalid checkout and every earlier date reads unavailable,
-      // with no click left that does anything.
-      var unreachable = pickingCheckout && !flags.isStart && !disabled &&
+      // with no click left that does anything. Excludes arrivalBlocked —
+      // that's always is-soft-blocked or committed-mid instead, never
+      // this treatment; see the committedMid comment above.
+      var unreachable = !arrivalBlocked && pickingCheckout && !flags.isStart && !disabled &&
         (date < state.checkin || rangeHasUnavailableDay(state.checkin, date));
 
       // Blocked specifically by a stay-length rule (86 Cannon's own
@@ -1143,7 +1162,8 @@
       // as `unreachable` (via is-range-blocked, already used for the
       // hover-preview cursor elsewhere in this function) but never the
       // sold-out/past visual treatment below, and its price still shows.
-      var ruleBlocked = pickingCheckout && !flags.isStart && !disabled &&
+      // Excludes arrivalBlocked for the same reason as `unreachable`.
+      var ruleBlocked = !arrivalBlocked && pickingCheckout && !flags.isStart && !disabled &&
         !unreachable && (
           violatesWeekendPairing(state.checkin, date) ||
           violatesMinStay(state.checkin, date) ||
@@ -1157,15 +1177,15 @@
       // a checkout. Deliberately excludes `ruleBlocked` — see above.
       var looksUnavailable = isPast || soldOut || unreachable;
 
-      // A day that's closed to arrival (new checkin pick only — see
-      // isCheckoutCandidate above) but otherwise has real inventory —
-      // e.g. 86 Cannon's Dec 25 holiday blackout — reads as genuinely
-      // available once it's a mid-stay night or a checkout, so a struck-
-      // through number would be misleading here the same way `ruleBlocked`
-      // already avoids it above. Gets its own dedicated class instead of
-      // `is-disabled` (per 86 Cannon, 2026-12-07) so it can be styled
-      // separately — muted, but no line-through.
-      var softBlocked = !looksUnavailable && arrivalBlocked && !isCheckoutCandidate;
+      // Soft-blocked whenever it's arrival-blocked and not currently the
+      // mid-stay night of a committed range — see the committedMid
+      // comment above. Still defers to `is-disabled` for a day that's
+      // ALSO past or fully sold out (looksUnavailable) — those are the
+      // more fundamental reason it can't be used at all, mid-stay or
+      // not. Gets its own dedicated class instead of `is-disabled` (per
+      // 86 Cannon, 2026-12-07) so it can be styled separately — muted,
+      // but no line-through.
+      var softBlocked = !looksUnavailable && arrivalBlocked && !committedMid;
 
       cell.classList.toggle("is-disabled", looksUnavailable && !showAsActive);
       cell.classList.toggle("is-soft-blocked", softBlocked && !showAsActive);
@@ -1206,15 +1226,18 @@
         (violatesWeekendPairing(state.checkin, previewCheckout) || previewBlockedByMinStay);
       var showStayNotice = previewBlockedStayRule && previewBlocked;
 
-      // Hovering a closed-to-arrival-but-available day while NOT mid
-      // checkout-pick (no checkin yet, or a committed range being
-      // restarted) — same scenario softBlocked covers in the per-cell
-      // loop above, just evaluated here for whichever single date the
-      // pointer is actually over right now. Never overlaps showStayNotice
-      // above: that one only fires while pickingCheckout is true, this
-      // one only while it's false.
+      // Hovering a closed-to-arrival-but-available day that ISN'T
+      // currently the mid-stay night of a committed range — the exact
+      // same softBlocked rule from the per-cell loop above, evaluated
+      // here for whichever single date the pointer is actually over
+      // right now, so the notice tracks the same day the cell styling
+      // does (never both this and showStayNotice on the same hover: a
+      // committed-mid night is never arrival-blocked-looking, and an
+      // arrival-blocked day never reaches showStayNotice's own checks).
       var hoveredInfo = state.hoverDate ? getCachedDayInfo(state.hoverDate) : null;
-      var hoveredArrivalBlocked = !pickingCheckout && !!state.hoverDate &&
+      var hoveredCommittedMid = !!(state.checkin && state.checkout && state.hoverDate &&
+        state.hoverDate > state.checkin && state.hoverDate < state.checkout);
+      var hoveredArrivalBlocked = !!state.hoverDate && !hoveredCommittedMid &&
         !!hoveredInfo && hoveredInfo.available !== false && hoveredInfo.closedToArrival === true;
 
       if (showStayNotice) {
