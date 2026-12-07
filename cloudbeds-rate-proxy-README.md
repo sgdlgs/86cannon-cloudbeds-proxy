@@ -24,11 +24,19 @@ Response:
   "end": "2026-11-30",
   "roomId": null,
   "days": {
-    "2026-11-01": { "rate": 229, "available": true },
-    "2026-11-02": { "rate": null, "available": false }
+    "2026-11-01": { "rate": 229, "available": true, "closedToArrival": false, "closedToDeparture": false, "minLos": 1 },
+    "2026-11-02": { "rate": null, "available": false, "closedToArrival": true, "closedToDeparture": true, "minLos": 1 },
+    "2026-12-25": { "rate": 429, "available": true, "closedToArrival": true, "closedToDeparture": true, "minLos": 1 }
   }
 }
 ```
+
+`available` is purely about inventory — whether the night can be occupied at
+all. `closedToArrival`/`closedToDeparture` are Cloudbeds' own per-date
+restrictions on starting or ending a stay there (the Dec 25 example above:
+real inventory, but blocked on both ends — a guest can still stay through it,
+just not arrive or depart on it). `minLos` is Cloudbeds' minimum-length-of-
+stay if checking in on that date.
 
 ## Setup
 

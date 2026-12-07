@@ -2,10 +2,25 @@
 //
 // GET /api/rates?start=YYYY-MM-DD&end=YYYY-MM-DD&roomId=<optional accommodation_types value>
 //
-// Returns: { start, end, roomId, days: { "YYYY-MM-DD": { rate: number|null, available: boolean } } }
+// Returns: { start, end, roomId, days: { "YYYY-MM-DD": {
+//   rate: number|null, available: boolean,
+//   closedToArrival: boolean, closedToDeparture: boolean, minLos: number
+// } } }
 //
-// - roomId omitted/empty -> property-wide: rate = cheapest available room type
-//   that day, available = true if ANY room type has inventory that day. 
+// - available: true if the night itself has real, unblocked inventory —
+//   independent of closedToArrival/closedToDeparture (a night can be fully
+//   stayable while closed to NEW arrivals or departures, e.g. a holiday
+//   blackout on just the ends of a stay).
+// - closedToArrival / closedToDeparture: Cloudbeds' own per-date arrival/
+//   departure restrictions. Only matter for picking THIS date as a check-in
+//   or check-out respectively — never for a date a stay merely passes
+//   through.
+// - minLos: Cloudbeds' own minimum-length-of-stay if checking in on this
+//   date (e.g. a 2-night minimum on weekend arrivals).
+// - roomId omitted/empty -> property-wide: each field aggregated across every
+//   room type (available if ANY room has inventory; closed flags only hold
+//   if EVERY room agrees; rate/minLos are the best among arrival-usable
+//   rooms).
 // - roomId given -> scoped to that one room type only (same accommodation_types
 //   value the widget already sends to Cloudbeds' reservation form).
 //
@@ -81,13 +96,6 @@ async function fetchRoomTypesMap() {
   }
 }
 
-// A day only counts as bookable if it has inventory AND isn't blocked/CTA'd —
-// matches what a guest could actually select as a check-in date, not just
-// what's numerically "in stock."
-function isDayUsable(entry) {
-  return entry.roomsAvailable > 0 && !entry.blocked && !entry.closedToArrival;
-}
-
 // Cloudbeds' getRatePlans treats endDate as exclusive — a request for
 // start=2027-01-01&end=2027-01-31 comes back with data through 2027-01-30
 // only, silently dropping the actual last day of whatever range is asked
@@ -158,6 +166,21 @@ var MOCK_ROOM_IDS = ["118854202368251", "118857280032901"];
 // without needing to touch the per-room pattern logic at all.
 var FORCED_SOLDOUT_DAY_OF_MONTH = 15;
 
+// Mirrors the real 86 Cannon Dec-25-2026 case this proxy was built to
+// handle: a day with real inventory that's closed to BOTH arrival and
+// departure (a holiday blackout on the ends of a stay, not the whole
+// day) — confirmed live via /api/explore?endpoint=getRatePlans. Lets that
+// exact scenario be exercised against mock data without hitting
+// Cloudbeds. A different day-of-month than the forced sold-out one above
+// so the two don't mask each other in a demo.
+var FORCED_CTA_CTD_DAY_OF_MONTH = 25;
+
+// Mirrors 86 Cannon's real Cloudbeds minimum-length-of-stay setting
+// (confirmed live: Thu/Fri/Sat arrivals require 2 nights) — see
+// mockRoomDays below.
+var MIN_STAY_WEEKDAYS = [4, 5, 6]; // Thu, Fri, Sat (0=Sun)
+var WEEKEND_MIN_LOS = 2;
+
 function hashString(str) {
   var hash = 0;
   for (var i = 0; i < str.length; i++) {
@@ -187,10 +210,18 @@ function mockRoomDays(start, end, roomId) {
     var isWeekend = weekday === 5 || weekday === 6;
     var soldOut = (i + soldOutOffset) % soldOutPeriod === 0
       || cursor.getUTCDate() === FORCED_SOLDOUT_DAY_OF_MONTH;
+    var ctaCtd = !soldOut && cursor.getUTCDate() === FORCED_CTA_CTD_DAY_OF_MONTH;
+    var minLos = MIN_STAY_WEEKDAYS.indexOf(weekday) !== -1 ? WEEKEND_MIN_LOS : 1;
 
     days[iso] = soldOut
-      ? { rate: null, available: false }
-      : { rate: baseRate + (isWeekend ? 60 : 0) + ((i * 37) % 50), available: true };
+      ? { rate: null, available: false, closedToArrival: true, closedToDeparture: true, minLos: 1 }
+      : {
+          rate: baseRate + (isWeekend ? 60 : 0) + ((i * 37) % 50),
+          available: true,
+          closedToArrival: ctaCtd,
+          closedToDeparture: ctaCtd,
+          minLos: minLos
+        };
 
     cursor.setUTCDate(cursor.getUTCDate() + 1);
     i++;
@@ -211,14 +242,31 @@ function mockGeneralDays(start, end) {
   Object.keys(perRoom[0]).forEach(function (iso) {
     var best = null;
     var available = false;
+    var closedToArrival = true;
+    var closedToDeparture = true;
+    var minLos = null;
+
     perRoom.forEach(function (roomDays) {
       var info = roomDays[iso];
-      if (info && info.available) {
+      if (!info) return;
+      if (info.available) {
         available = true;
-        if (best === null || info.rate < best) best = info.rate;
+        if (!info.closedToArrival) {
+          closedToArrival = false;
+          if (best === null || info.rate < best) best = info.rate;
+          if (minLos === null || info.minLos < minLos) minLos = info.minLos;
+        }
       }
+      if (!info.closedToDeparture) closedToDeparture = false;
     });
-    days[iso] = { rate: available ? best : null, available: available };
+
+    days[iso] = {
+      rate: available ? best : null,
+      available: available,
+      closedToArrival: closedToArrival,
+      closedToDeparture: closedToDeparture,
+      minLos: minLos === null ? 1 : minLos
+    };
   });
 
   return days;
@@ -228,23 +276,109 @@ function mockDays(start, end, roomId) {
   return roomId ? mockRoomDays(start, end, roomId) : mockGeneralDays(start, end);
 }
 
-// Collapses Cloudbeds' per-rate-plan response into one entry per date: the
-// cheapest usable rate that day, and whether anything was bookable at all.
+// Collapses Cloudbeds' per-rate-plan response into one entry per date.
+//
+// `available` means only "does this night have real, unblocked inventory" —
+// i.e. can a stay actually occupy this night. `closedToArrival` and
+// `closedToDeparture` are tracked separately and no longer folded into
+// `available`: a day can be fully available to STAY THROUGH while still
+// being closed to NEW arrivals or departures (e.g. a holiday blackout on
+// the ends of a stay, not the whole day) — confirmed live for 86 Cannon's
+// Dec 25, 2026 (roomsAvailable > 0, closedToArrival: true, closedToDeparture:
+// true). The old version of this function folded closedToArrival into
+// `available`, which made that kind of day look fully sold out and broke
+// any stay meant to pass through it — see cloudbeds-bridge.js's day-info
+// consumers for how each flag is actually applied (checkin-only,
+// checkout-only, or blocks-the-night-outright).
+//
+// `minLos` is Cloudbeds' own per-arrival-date minimum-length-of-stay rule
+// (e.g. a 2-night minimum on Thu/Fri/Sat arrivals) — previously not pulled
+// in at all.
+//
+// For the "general" (no roomId) view, availability/departure are
+// aggregated across every room type so the search stays as permissive as
+// whichever single room would actually allow: a night counts as available
+// if ANY room has inventory; closed-to-arrival/departure only hold if
+// EVERY room agrees.
+//
+// Within a room type, Cloudbeds can return SEVERAL rate plans for the same
+// date (confirmed live at 86 Cannon: a standard rate, a promotional rate,
+// and a third plan that waives the minimum-stay requirement — 3 plans per
+// room type, 7 room types, 21 total entries for one week) — each with its
+// own minLos/closedToArrival/closedToDeparture. Picking the cheapest
+// usable RATE from one plan while picking the lowest MINLOS from a
+// different, unrelated plan would show a price and a stay-length rule that
+// don't actually belong to the same bookable offer. To stay internally
+// consistent, each room+date first picks a single winning entry — the
+// cheapest one that's both in-stock and open to arrival — and that
+// entry's own minLos travels with its rate; only availability and
+// closedToDeparture are judged independently (neither depends on which
+// rate plan a guest ends up booking).
 function shapeDays(ratePlans) {
-  var days = {};
+  var byRoomDate = {}; // "<roomTypeID>|<date>" -> { date, best, hasAnyInventory, closedToDeparture }
 
   ratePlans.forEach(function (plan) {
     (plan.roomRateDetailed || []).forEach(function (entry) {
-      var date = entry.date;
-      if (!days[date]) days[date] = { rate: null, available: false };
+      var key = plan.roomTypeID + "|" + entry.date;
+      if (!byRoomDate[key]) {
+        byRoomDate[key] = {
+          date: entry.date,
+          best: null,
+          hasAnyInventory: false,
+          closedToDeparture: true
+        };
+      }
+      var row = byRoomDate[key];
+      var hasInventory = entry.roomsAvailable > 0 && !entry.blocked;
 
-      if (isDayUsable(entry)) {
-        days[date].available = true;
-        if (days[date].rate === null || entry.totalRate < days[date].rate) {
-          days[date].rate = entry.totalRate;
-        }
+      if (hasInventory) row.hasAnyInventory = true;
+      // Departure doesn't consume that night's inventory, so it's judged
+      // across every rate plan regardless of hasInventory.
+      if (!entry.closedToDeparture) row.closedToDeparture = false;
+
+      // On an exact rate tie between two plans (seen live: a promo plan
+      // and a minimum-stay-waived plan both landing on the same price),
+      // keep the plan with the STRICTER (higher) minLos — showing too
+      // short a minimum stay is the riskier mistake, since it's a promise
+      // Cloudbeds' own checkout might not honor.
+      if (hasInventory && !entry.closedToArrival && (!row.best ||
+          entry.totalRate < row.best.totalRate ||
+          (entry.totalRate === row.best.totalRate && entry.minLos > row.best.minLos))) {
+        row.best = entry;
       }
     });
+  });
+
+  var days = {};
+  Object.keys(byRoomDate).forEach(function (key) {
+    var row = byRoomDate[key];
+    if (!days[row.date]) {
+      days[row.date] = {
+        rate: null,
+        available: false,
+        // Default blocked; cleared the moment any one room type proves
+        // otherwise. A date no room ever clears stays blocked here, but
+        // that's moot once `available` is false anyway.
+        closedToArrival: true,
+        closedToDeparture: true,
+        minLos: null
+      };
+    }
+    var day = days[row.date];
+
+    if (row.hasAnyInventory) day.available = true;
+    if (!row.closedToDeparture) day.closedToDeparture = false;
+    if (row.best) {
+      day.closedToArrival = false;
+      if (day.rate === null || row.best.totalRate < day.rate) {
+        day.rate = row.best.totalRate;
+        day.minLos = row.best.minLos;
+      }
+    }
+  });
+
+  Object.keys(days).forEach(function (date) {
+    if (days[date].minLos === null) days[date].minLos = 1;
   });
 
   return days;

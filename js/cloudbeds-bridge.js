@@ -277,9 +277,21 @@
     var touchesSaturday = false;
     var cursor = new Date(checkin.getFullYear(), checkin.getMonth(), checkin.getDate());
     while (cursor < checkout) {
-      var weekday = cursor.getDay();
-      if (weekday === 5) touchesFriday = true;
-      if (weekday === 6) touchesSaturday = true;
+      // A night closed to BOTH arrival and departure (a holiday blackout
+      // like Dec 25, confirmed live) can only ever be a forced
+      // pass-through night in any stay — never a deliberately chosen
+      // weekend night — so it shouldn't count toward "this stay touches
+      // Friday/Saturday" any more than if it simply weren't on the
+      // calendar. Per 86 Cannon (2026-12-07): a 2-night stay that only
+      // reaches Friday because the adjoining Saturday-or-Thursday side is
+      // itself blackout-forced should be allowed, not rejected for
+      // failing to also cover the OTHER weekend night it was never
+      // possible to add. See isClosedToArrival/isClosedToDeparture.
+      if (!(isClosedToArrival(cursor) && isClosedToDeparture(cursor))) {
+        var weekday = cursor.getDay();
+        if (weekday === 5) touchesFriday = true;
+        if (weekday === 6) touchesSaturday = true;
+      }
       cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 1);
     }
 
@@ -780,7 +792,11 @@
   }
 
   // True if any night strictly between a and b is known sold out — i.e. b
-  // isn't a valid checkout for a stay starting at a.
+  // isn't a valid checkout for a stay starting at a. Deliberately only
+  // about inventory (getCachedDayInfo's `available`) — a night that's
+  // merely closed to arrival/departure is still fully occupiable as a
+  // night the stay just passes through; see isClosedToArrival/
+  // isClosedToDeparture below for those two, checkin/checkout-only, rules.
   function rangeHasUnavailableDay(a, b) {
     if (!RATES.enabled) return false;
     var cursor = new Date(a.getFullYear(), a.getMonth(), a.getDate() + 1);
@@ -790,6 +806,34 @@
       cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 1);
     }
     return false;
+  }
+
+  // Cloudbeds' own per-date restrictions on STARTING or ENDING a stay there
+  // — confirmed live against 86 Cannon's real data (Dec 25, 2026: real
+  // inventory, but closedToArrival AND closedToDeparture both true, so a
+  // guest can stay through it but can't arrive or depart on it). Neither
+  // flag says anything about a date a stay merely passes through — that's
+  // rangeHasUnavailableDay's job, based on `available` alone.
+  function isClosedToArrival(date) {
+    var info = getCachedDayInfo(date);
+    return !!info && info.closedToArrival === true;
+  }
+
+  function isClosedToDeparture(date) {
+    var info = getCachedDayInfo(date);
+    return !!info && info.closedToDeparture === true;
+  }
+
+  // Cloudbeds' own per-arrival-date minimum-length-of-stay rule (set in
+  // their Rate & Availability settings — confirmed live: 86 Cannon
+  // requires 2 nights on Thu/Fri/Sat arrivals). Independent of, and
+  // enforced alongside, violatesWeekendPairing() above: that's 86 Cannon's
+  // own invented Friday+Saturday-pairing rule; this is whatever Cloudbeds
+  // itself reports for the specific date actually picked as check-in.
+  function violatesMinStay(checkin, checkout) {
+    var info = getCachedDayInfo(checkin);
+    if (!info || info.minLos == null) return false;
+    return nightsBetween(checkin, checkout) < info.minLos;
   }
 
   // Fetches one month's rates/availability (scoped to the attached room, if
@@ -931,6 +975,18 @@
       cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 1);
     }
 
+    // Beyond plain inventory, a range restored from sessionStorage (e.g.
+    // a guest arriving at a different room's page, or a rule changing
+    // since it was saved) might no longer satisfy the stay-length rules
+    // or Cloudbeds' own closedToDeparture on the checkout date itself —
+    // selectDate() already enforces these at pick time, but a restored
+    // range skips that path entirely.
+    if (!unavailable) {
+      unavailable = violatesWeekendPairing(state.checkin, state.checkout) ||
+        violatesMinStay(state.checkin, state.checkout) ||
+        isClosedToDeparture(state.checkout);
+    }
+
     setRangeUnavailable(unavailable);
   }
 
@@ -938,6 +994,15 @@
     state.rangeUnavailable = unavailable;
     els.availabilityWarning.hidden = !unavailable;
     updateSubmitState();
+  }
+
+  // Must match the literal text baked into the .bw-stay-rule-notice markup
+  // in buildPanel() — kept here too so applyRangeHighlight can restore it
+  // after temporarily swapping in the minLos-specific message below.
+  var WEEKEND_RULE_TEXT = "Friday & Saturday nights must be booked together, or stay 3+ nights.";
+
+  function minStayNoticeText(nights) {
+    return "This date requires a minimum stay of " + nights + " night" + (nights === 1 ? "" : "s") + ".";
   }
 
   // Single authoritative pass over the day cells already in the DOM —
@@ -957,7 +1022,9 @@
     }
     var previewBlocked = !!previewCheckout && (
       rangeHasUnavailableDay(state.checkin, previewCheckout) ||
-      violatesWeekendPairing(state.checkin, previewCheckout)
+      violatesWeekendPairing(state.checkin, previewCheckout) ||
+      violatesMinStay(state.checkin, previewCheckout) ||
+      isClosedToDeparture(previewCheckout)
     );
     // Not "today" despite the name below (matches buildDayCell's isPast) —
     // the same-day 2pm cutoff bumps this to tomorrow once it's passed; see
@@ -1011,6 +1078,11 @@
       var info = getCachedDayInfo(date);
       var isPast = date < today;
       var soldOut = !!info && info.available === false;
+      // Cloudbeds' own per-date arrival/departure restrictions (see
+      // isClosedToArrival/isClosedToDeparture) — unlike soldOut, these say
+      // nothing about whether the night itself can be occupied, only
+      // whether a stay can START or END on it.
+      var arrivalBlocked = isClosedToArrival(date);
 
       // A sold-out night only rules a date out as the start of a stay, or
       // as a night in the middle of one — not as the checkout. The guest
@@ -1018,9 +1090,10 @@
       // stay clickable in that role. flags.isEnd covers the committed
       // checkout too (pickingCheckout is already false by the render
       // after it's picked), so it doesn't lock back up the moment it's
-      // selected.
+      // selected. closedToArrival gets the exact same exemption, for the
+      // exact same reason — see isClosedToArrival.
       var isCheckoutCandidate = (pickingCheckout && !flags.isStart) || flags.isEnd;
-      var disabled = isPast || (soldOut && !isCheckoutCandidate);
+      var disabled = isPast || ((soldOut || arrivalBlocked) && !isCheckoutCandidate);
       btn.disabled = disabled;
 
       // Not reachable as a checkout from the current checkin (earlier
@@ -1034,25 +1107,35 @@
       var unreachable = pickingCheckout && !flags.isStart && !disabled &&
         (date < state.checkin || rangeHasUnavailableDay(state.checkin, date));
 
-      // Blocked specifically by the Friday/Saturday pairing rule — kept
-      // separate from `unreachable` above on purpose (confirmed live,
-      // 2026-11-30: a guest flagged the shared strikethrough treatment as
-      // actively misleading here, since this night genuinely has
-      // availability and a real price — it's only unreachable as THIS
-      // particular checkout, not sold out). Gets the same not-allowed
-      // cursor and restart-as-new-checkin click behavior as `unreachable`
-      // (via is-range-blocked, already used for the hover-preview cursor
-      // elsewhere in this function) but never the sold-out/past visual
-      // treatment below, and its price still shows.
+      // Blocked specifically by a stay-length rule (86 Cannon's own
+      // Friday/Saturday pairing, or Cloudbeds' own minimum-length-of-stay
+      // for the picked checkin) or by Cloudbeds' closedToDeparture on this
+      // exact date — kept separate from `unreachable` above on purpose
+      // (confirmed live, 2026-11-30: a guest flagged the shared
+      // strikethrough treatment as actively misleading here, since this
+      // night genuinely has availability and a real price — it's only
+      // unreachable as THIS particular checkout, not sold out). Gets the
+      // same not-allowed cursor and restart-as-new-checkin click behavior
+      // as `unreachable` (via is-range-blocked, already used for the
+      // hover-preview cursor elsewhere in this function) but never the
+      // sold-out/past visual treatment below, and its price still shows.
       var ruleBlocked = pickingCheckout && !flags.isStart && !disabled &&
-        !unreachable && violatesWeekendPairing(state.checkin, date);
+        !unreachable && (
+          violatesWeekendPairing(state.checkin, date) ||
+          violatesMinStay(state.checkin, date) ||
+          isClosedToDeparture(date)
+        );
       btn.classList.toggle("is-range-blocked", hoverBlocked || ruleBlocked);
       cell.classList.toggle("is-range-blocked", hoverBlocked || ruleBlocked);
 
       // Visual "looks unavailable" treatment — past, sold out (even when
-      // still clickable as a checkout), or unreachable as a checkout.
-      // Deliberately excludes `ruleBlocked` — see above.
-      var looksUnavailable = isPast || soldOut || unreachable;
+      // still clickable as a checkout), unreachable as a checkout, or (new
+      // checkin pick only — see isCheckoutCandidate above) closed to
+      // arrival. Deliberately excludes `ruleBlocked` — see above — and
+      // excludes arrivalBlocked once it's merely being passed through or
+      // used as a checkout, since the night itself is genuinely available
+      // then.
+      var looksUnavailable = isPast || soldOut || unreachable || (arrivalBlocked && !isCheckoutCandidate);
       cell.classList.toggle("is-disabled", looksUnavailable && !showAsActive);
       numSpan.classList.toggle("is-disabled", looksUnavailable);
       numSpan.classList.toggle("is-available", !looksUnavailable && !showAsActive);
@@ -1074,18 +1157,40 @@
     // branch, a mobile guest would tap a blocked date (e.g. Sat checkout
     // after a Fri checkin) and just see their start date silently jump
     // with no explanation — the original bug this was built to fix.
+    // state.checkin's own minLos (Cloudbeds' real minimum-length-of-stay
+    // for the picked arrival date — see violatesMinStay) drives the
+    // dynamic notice text below. Ground-truth per-date data, unlike the
+    // weekend-pairing rule's weekday guess, so this doesn't need a
+    // heuristic: null unless this checkin actually carries a >1 minimum.
+    var checkinInfo = state.checkin ? getCachedDayInfo(state.checkin) : null;
+    var checkinMinLos = checkinInfo && checkinInfo.minLos > 1 ? checkinInfo.minLos : null;
+
     if (SUPPORTS_HOVER) {
-      var previewBlockedStayRule = !!previewCheckout && violatesWeekendPairing(state.checkin, previewCheckout);
-      els.stayRuleNotice.hidden = !(previewBlockedStayRule && previewBlocked);
+      var previewBlockedByMinStay = !!previewCheckout && violatesMinStay(state.checkin, previewCheckout);
+      var previewBlockedStayRule = !!previewCheckout &&
+        (violatesWeekendPairing(state.checkin, previewCheckout) || previewBlockedByMinStay);
+      var showStayNotice = previewBlockedStayRule && previewBlocked;
+      if (showStayNotice) {
+        els.stayRuleNotice.textContent = previewBlockedByMinStay
+          ? minStayNoticeText(checkinMinLos || 2)
+          : WEEKEND_RULE_TEXT;
+      }
+      els.stayRuleNotice.hidden = !showStayNotice;
     } else {
-      // Only Thursday/Friday/Saturday checkins can ever trigger this rule
-      // for a stay under 3 nights (confirmed against violatesWeekendPairing's
-      // own logic) — every other weekday is exempt for any reachable short
-      // checkout, so the notice would otherwise be noise most of the time.
+      // Only Thursday/Friday/Saturday checkins can ever trigger 86
+      // Cannon's own pairing rule for a stay under 3 nights (confirmed
+      // against violatesWeekendPairing's own logic) — every other weekday
+      // is exempt for any reachable short checkout, so the notice would
+      // otherwise be noise most of the time. Cloudbeds' own minLos has no
+      // such guess needed: checkinMinLos above is already exact.
       var checkinWeekday = state.checkin ? state.checkin.getDay() : -1;
       var checkinCanTriggerStayRule = state.weekendRuleEnabled &&
         (checkinWeekday === 4 || checkinWeekday === 5 || checkinWeekday === 6);
-      els.stayRuleNotice.hidden = !(pickingCheckout && checkinCanTriggerStayRule);
+      var showStayNoticeTouch = pickingCheckout && (checkinCanTriggerStayRule || !!checkinMinLos);
+      if (showStayNoticeTouch) {
+        els.stayRuleNotice.textContent = checkinMinLos ? minStayNoticeText(checkinMinLos) : WEEKEND_RULE_TEXT;
+      }
+      els.stayRuleNotice.hidden = !showStayNoticeTouch;
     }
   }
 
@@ -1114,21 +1219,36 @@
     } else if (pickingCheckout) {
       var isValidCheckout = date > state.checkin &&
         !rangeHasUnavailableDay(state.checkin, date) &&
-        !violatesWeekendPairing(state.checkin, date);
+        !violatesWeekendPairing(state.checkin, date) &&
+        !violatesMinStay(state.checkin, date) &&
+        !isClosedToDeparture(date);
+
+      // Whether the clicked date could instead become a fresh NEW checkin
+      // — same rule the disabled-state check above already enforces for
+      // that role (not past, has inventory, not closed to arrival).
+      var restartInfo = getCachedDayInfo(date);
+      var canBeNewCheckin = date >= minSelectableCheckin() &&
+        !(restartInfo && restartInfo.available === false) &&
+        !isClosedToArrival(date);
 
       if (isValidCheckout) {
         state.checkout = date;
-      } else {
+      } else if (canBeNewCheckin) {
         // Not reachable as a checkout from the current checkin (earlier
-        // than it, or a sold-out night / the weekend-pairing rule stands
-        // between) — restart the pick from here as a new checkin instead
-        // of a dead click. Without this, a checkin whose very next night
-        // is sold out would trap the guest: every later date is an
-        // invalid checkout, every earlier date reads unavailable
-        // (applyRangeHighlight), and nothing is left to click.
+        // than it, a sold-out night stands between, the weekend-pairing/
+        // minimum-stay rule is violated, or Cloudbeds itself blocks
+        // departing on this exact date) — restart the pick from here as a
+        // new checkin instead of a dead click. Without this, a checkin
+        // whose very next night is sold out would trap the guest: every
+        // later date is an invalid checkout, every earlier date reads
+        // unavailable (applyRangeHighlight), and nothing is left to click.
         state.checkin = date;
         state.checkout = null;
       }
+      // else: this date can serve neither role right now (e.g. it's
+      // closed to both arrival and departure — a holiday mid-stay-only
+      // day like 86 Cannon's Dec 25) — leave the current checkin pick
+      // alone rather than silently jumping it somewhere invalid.
     } else {
       // No checkin yet, or a complete range already picked — always
       // starts (or restarts) from here. (Re-clicking checkin while it's
