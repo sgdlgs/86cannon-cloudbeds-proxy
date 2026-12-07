@@ -1011,17 +1011,36 @@
   }
 
   // Same wording Cloudbeds' own calendar shows when hovering a date
-  // that's closed to arrival but still has real inventory (e.g. 86
-  // Cannon's Dec 25 holiday blackout) — see isClosedToArrival.
-  var ARRIVAL_BLOCKED_TEXT = "You can't check in on this date, but stays including it may still be possible.";
+  // that's closed to arrival and/or departure but still has real
+  // inventory (e.g. 86 Cannon's Dec 25 holiday blackout, closed to
+  // both) — picks the specific wording for whichever side(s) of the
+  // stay this exact date actually restricts. Returns null for a date
+  // with neither restriction (or no cached info at all).
+  function arrivalDepartureNoticeText(info) {
+    if (!info) return null;
+    var closedArrival = info.closedToArrival === true;
+    var closedDeparture = info.closedToDeparture === true;
+    if (closedArrival && closedDeparture) {
+      return "You can't check in or out on this date, but stays including it may still be possible.";
+    }
+    if (closedArrival) {
+      return "You can't check in on this date, but stays including it may still be possible.";
+    }
+    if (closedDeparture) {
+      return "You can't check out on this date, but stays including it may still be possible.";
+    }
+    return null;
+  }
 
   // Surfaces the notice outside the normal render pass, for a click that
   // was refused specifically because the date is closed to arrival (see
   // selectDate) — intentionally skips renderCalendar/applyRangeHighlight,
   // since nothing in the booking state actually changed and re-running
   // that pass would just recompute the notice away again.
-  function showArrivalBlockedNotice() {
-    els.stayRuleNotice.textContent = ARRIVAL_BLOCKED_TEXT;
+  function showArrivalBlockedNotice(date) {
+    var text = arrivalDepartureNoticeText(getCachedDayInfo(date)) ||
+      "You can't check in on this date, but stays including it may still be possible.";
+    els.stayRuleNotice.textContent = text;
     els.stayRuleNotice.hidden = false;
   }
 
@@ -1229,28 +1248,32 @@
         (violatesWeekendPairing(state.checkin, previewCheckout) || previewBlockedByMinStay);
       var showStayNotice = previewBlockedStayRule && previewBlocked;
 
-      // Hovering a closed-to-arrival-but-available day that ISN'T
-      // currently the mid-stay night of a committed range — the exact
-      // same softBlocked rule from the per-cell loop above, evaluated
-      // here for whichever single date the pointer is actually over
-      // right now, so the notice tracks the same day the cell styling
-      // does (never both this and showStayNotice on the same hover: a
-      // committed-mid night is never arrival-blocked-looking, and an
-      // arrival-blocked day never reaches showStayNotice's own checks).
+      // Hovering any available day that's closed to arrival and/or
+      // departure, as long as it isn't currently the mid-stay night of a
+      // committed range — covers BOTH roles in one check, since the
+      // pointer's hovered date is the same whether you're picking a
+      // checkin (only closedToArrival matters) or a checkout (only
+      // closedToDeparture matters): arrivalDepartureNoticeText picks the
+      // right wording from whichever of this exact date's own two flags
+      // are actually set, independent of which role prompted the hover.
+      // Falls back to showStayNotice's own text first (weekend-pairing/
+      // minLos) when that also applies to the same hover target.
       var hoveredInfo = state.hoverDate ? getCachedDayInfo(state.hoverDate) : null;
       var hoveredCommittedMid = !!(state.checkin && state.checkout && state.hoverDate &&
         state.hoverDate > state.checkin && state.hoverDate < state.checkout);
-      var hoveredArrivalBlocked = !!state.hoverDate && !hoveredCommittedMid &&
-        !!hoveredInfo && hoveredInfo.available !== false && hoveredInfo.closedToArrival === true;
+      var hoveredBlockedText = (!hoveredCommittedMid && hoveredInfo && hoveredInfo.available !== false)
+        ? arrivalDepartureNoticeText(hoveredInfo)
+        : null;
+      var showArrivalDepartureNotice = !!hoveredBlockedText;
 
       if (showStayNotice) {
         els.stayRuleNotice.textContent = previewBlockedByMinStay
           ? minStayNoticeText(checkinMinLos || 2)
           : WEEKEND_RULE_TEXT;
-      } else if (hoveredArrivalBlocked) {
-        els.stayRuleNotice.textContent = ARRIVAL_BLOCKED_TEXT;
+      } else if (showArrivalDepartureNotice) {
+        els.stayRuleNotice.textContent = hoveredBlockedText;
       }
-      els.stayRuleNotice.hidden = !(showStayNotice || hoveredArrivalBlocked);
+      els.stayRuleNotice.hidden = !(showStayNotice || showArrivalDepartureNotice);
     } else {
       // Only Thursday/Friday/Saturday checkins can ever trigger 86
       // Cannon's own pairing rule for a stay under 3 nights (confirmed
@@ -1334,7 +1357,7 @@
         // calendar shows on hover. Otherwise (e.g. closed to departure
         // too, or an unrelated sold-out night) leave the current checkin
         // pick alone silently, as before.
-        if (isClosedToArrival(date)) showArrivalBlockedNotice();
+        if (isClosedToArrival(date)) showArrivalBlockedNotice(date);
         return;
       }
     } else {
@@ -1344,7 +1367,7 @@
       // instead of silently seating it as checkin. (Re-clicking checkin
       // while it's the only date picked is handled above instead.)
       if (isClosedToArrival(date)) {
-        showArrivalBlockedNotice();
+        showArrivalBlockedNotice(date);
         return;
       }
       state.checkin = date;
