@@ -1175,19 +1175,20 @@
       // a checkout. Deliberately excludes `ruleBlocked` — see above.
       var looksUnavailable = isPast || soldOut || unreachable;
 
-      // Soft-blocked whenever it's arrival-blocked, full stop — unlike
-      // the old isCheckoutCandidate-based version, this no longer turns
-      // off while the day sits inside a hovered or committed range: it
-      // stacks WITH is-active-mid there instead of being replaced by it,
-      // so the day reads as both "part of this valid stay" (active-mid)
-      // and "still can't be an endpoint" (soft-blocked) at once (per 86
-      // Cannon, 2026-12-08). Still defers to `is-disabled` for a day
-      // that's ALSO past or fully sold out (looksUnavailable) — those
-      // are the more fundamental reason it can't be used at all. Gets
-      // its own dedicated class instead of `is-disabled` (per 86 Cannon,
+      // Soft-blocked whenever it's arrival-blocked and NOT currently
+      // showing as part of an active range (hovered or committed) —
+      // once showAsActive is true, is-active-mid already communicates
+      // "this night is included in a valid stay," so stacking the muted
+      // soft-blocked look on top would just read as inconsistent with
+      // its neighbors for no new information (per 86 Cannon, 2026-12-08:
+      // dropped the earlier stacking in favor of one class winning
+      // outright). Still defers to `is-disabled` for a day that's ALSO
+      // past or fully sold out (looksUnavailable) — those are the more
+      // fundamental reason it can't be used at all. Gets its own
+      // dedicated class instead of `is-disabled` (per 86 Cannon,
       // 2026-12-07) so it can be styled separately — muted, but no
       // line-through.
-      var softBlocked = !looksUnavailable && arrivalBlocked;
+      var softBlocked = !looksUnavailable && arrivalBlocked && !showAsActive;
 
       cell.classList.toggle("is-disabled", looksUnavailable && !showAsActive);
       cell.classList.toggle("is-soft-blocked", softBlocked);
