@@ -1128,20 +1128,29 @@
       btn.classList.toggle("is-range-blocked", hoverBlocked || ruleBlocked);
       cell.classList.toggle("is-range-blocked", hoverBlocked || ruleBlocked);
 
-      // Visual "looks unavailable" treatment — past, sold out (even when
-      // still clickable as a checkout), unreachable as a checkout, or (new
-      // checkin pick only — see isCheckoutCandidate above) closed to
-      // arrival. Deliberately excludes `ruleBlocked` — see above — and
-      // excludes arrivalBlocked once it's merely being passed through or
-      // used as a checkout, since the night itself is genuinely available
-      // then.
-      var looksUnavailable = isPast || soldOut || unreachable || (arrivalBlocked && !isCheckoutCandidate);
+      // Hard "looks unavailable" treatment (strikethrough) — past, sold
+      // out (even when still clickable as a checkout), or unreachable as
+      // a checkout. Deliberately excludes `ruleBlocked` — see above.
+      var looksUnavailable = isPast || soldOut || unreachable;
+
+      // A day that's closed to arrival (new checkin pick only — see
+      // isCheckoutCandidate above) but otherwise has real inventory —
+      // e.g. 86 Cannon's Dec 25 holiday blackout — reads as genuinely
+      // available once it's a mid-stay night or a checkout, so a struck-
+      // through number would be misleading here the same way `ruleBlocked`
+      // already avoids it above. Gets its own dedicated class instead of
+      // `is-disabled` (per 86 Cannon, 2026-12-07) so it can be styled
+      // separately — muted, but no line-through.
+      var softBlocked = !looksUnavailable && arrivalBlocked && !isCheckoutCandidate;
+
       cell.classList.toggle("is-disabled", looksUnavailable && !showAsActive);
+      cell.classList.toggle("is-soft-blocked", softBlocked && !showAsActive);
       numSpan.classList.toggle("is-disabled", looksUnavailable);
-      numSpan.classList.toggle("is-available", !looksUnavailable && !showAsActive);
+      numSpan.classList.toggle("is-soft-blocked", softBlocked);
+      numSpan.classList.toggle("is-available", !looksUnavailable && !softBlocked && !showAsActive);
 
       if (priceSpan) {
-        var showRate = !looksUnavailable && info && info.rate != null;
+        var showRate = !looksUnavailable && !softBlocked && info && info.rate != null;
         priceSpan.textContent = showRate ? formatRate(info.rate) : "";
       }
     });
