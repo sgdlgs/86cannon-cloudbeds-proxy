@@ -1078,19 +1078,17 @@
       var arrivalBlocked = isClosedToArrival(date);
 
       // An arrival-blocked day (e.g. 86 Cannon's Dec 25 holiday blackout)
-      // can never legitimately become a checkin OR a checkout — selectDate
-      // refuses both — so the ONLY active state it should ever show is
-      // mid-stay, and only once a checkin AND checkout are both actually
-      // committed (per 86 Cannon, 2026-12-07: it must stay is-soft-blocked
-      // since it can't be selected, and only look active once it's in the
-      // middle of a successfully selected range). A hover preview doesn't
-      // count — committedMid checks state.checkout itself, never
-      // previewCheckout, so hovering a valid later checkout doesn't light
-      // this day up until that checkout is actually clicked.
-      var committedMid = !!(state.checkin && state.checkout &&
-        date > state.checkin && date < state.checkout);
+      // can never legitimately become a checkin OR a checkout —
+      // selectDate refuses both — so isStart/isEnd are forced false for
+      // it no matter what's hovered or committed. inRange is left as
+      // computeRangeFlags already found it (hover preview included), so
+      // mid-stay highlighting still lights up while hovering a valid
+      // later checkout — not just once it's actually clicked — showing
+      // the full stay works. Used below alongside (not instead of)
+      // is-soft-blocked, which stays on regardless of range position;
+      // see softBlocked (per 86 Cannon, 2026-12-07/08).
       if (arrivalBlocked) {
-        flags = { isStart: false, isEnd: false, inRange: committedMid };
+        flags = { isStart: false, isEnd: false, inRange: flags.inRange };
       }
 
       // The preview still colors normally even when blocked — the
@@ -1145,8 +1143,8 @@
       // sold out would otherwise trap the guest, since every later date
       // is an invalid checkout and every earlier date reads unavailable,
       // with no click left that does anything. Excludes arrivalBlocked —
-      // that's always is-soft-blocked or committed-mid instead, never
-      // this treatment; see the committedMid comment above.
+      // that's always is-soft-blocked (plus is-active-mid when in range)
+      // instead, never this treatment; see the arrivalBlocked comment above.
       var unreachable = !arrivalBlocked && pickingCheckout && !flags.isStart && !disabled &&
         (date < state.checkin || rangeHasUnavailableDay(state.checkin, date));
 
@@ -1177,18 +1175,22 @@
       // a checkout. Deliberately excludes `ruleBlocked` — see above.
       var looksUnavailable = isPast || soldOut || unreachable;
 
-      // Soft-blocked whenever it's arrival-blocked and not currently the
-      // mid-stay night of a committed range — see the committedMid
-      // comment above. Still defers to `is-disabled` for a day that's
-      // ALSO past or fully sold out (looksUnavailable) — those are the
-      // more fundamental reason it can't be used at all, mid-stay or
-      // not. Gets its own dedicated class instead of `is-disabled` (per
-      // 86 Cannon, 2026-12-07) so it can be styled separately — muted,
-      // but no line-through.
-      var softBlocked = !looksUnavailable && arrivalBlocked && !committedMid;
+      // Soft-blocked whenever it's arrival-blocked, full stop — unlike
+      // the old isCheckoutCandidate-based version, this no longer turns
+      // off while the day sits inside a hovered or committed range: it
+      // stacks WITH is-active-mid there instead of being replaced by it,
+      // so the day reads as both "part of this valid stay" (active-mid)
+      // and "still can't be an endpoint" (soft-blocked) at once (per 86
+      // Cannon, 2026-12-08). Still defers to `is-disabled` for a day
+      // that's ALSO past or fully sold out (looksUnavailable) — those
+      // are the more fundamental reason it can't be used at all. Gets
+      // its own dedicated class instead of `is-disabled` (per 86 Cannon,
+      // 2026-12-07) so it can be styled separately — muted, but no
+      // line-through.
+      var softBlocked = !looksUnavailable && arrivalBlocked;
 
       cell.classList.toggle("is-disabled", looksUnavailable && !showAsActive);
-      cell.classList.toggle("is-soft-blocked", softBlocked && !showAsActive);
+      cell.classList.toggle("is-soft-blocked", softBlocked);
       numSpan.classList.toggle("is-disabled", looksUnavailable);
       numSpan.classList.toggle("is-soft-blocked", softBlocked);
       numSpan.classList.toggle("is-available", !looksUnavailable && !softBlocked && !showAsActive);
