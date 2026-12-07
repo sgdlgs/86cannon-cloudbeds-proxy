@@ -1096,6 +1096,14 @@
       // whether a stay can START or END on it.
       var arrivalBlocked = isClosedToArrival(date);
 
+      // This exact date, if picked as checkout right now, would violate
+      // the checkin's own minLos (e.g. the night right after a 2-night-
+      // minimum checkin) — computed early, alongside arrivalBlocked just
+      // below, because both need to override isEnd BEFORE showAsActive
+      // is derived from it.
+      var minStayEndBlocked = !arrivalBlocked && pickingCheckout && !flags.isStart &&
+        violatesMinStay(state.checkin, date);
+
       // An arrival-blocked day (e.g. 86 Cannon's Dec 25 holiday blackout)
       // can never legitimately become a checkin OR a checkout —
       // selectDate refuses both — so isStart/isEnd are forced false for
@@ -1106,8 +1114,17 @@
       // the full stay works. Used below alongside (not instead of)
       // is-soft-blocked, which stays on regardless of range position;
       // see softBlocked (per 86 Cannon, 2026-12-07/08).
+      //
+      // minStayEndBlocked gets the same isEnd override for the same
+      // reason: without it, hovering exactly the minLos-blocked date as
+      // an (invalid) checkout attempt flipped it to is-active-end and
+      // dropped its is-soft-blocked look, even though the pick is still
+      // refused (confirmed live, 2026-12-08 — the first version of this
+      // only kept the day soft-blocked while NOT hovered).
       if (arrivalBlocked) {
         flags = { isStart: false, isEnd: false, inRange: flags.inRange };
+      } else if (minStayEndBlocked) {
+        flags = { isStart: flags.isStart, isEnd: false, inRange: flags.inRange };
       }
 
       // The preview still colors normally even when blocked — the
@@ -1167,17 +1184,16 @@
       var unreachable = !arrivalBlocked && pickingCheckout && !flags.isStart && !disabled &&
         (date < state.checkin || rangeHasUnavailableDay(state.checkin, date));
 
-      // Blocked by Cloudbeds' own minimum-length-of-stay for the picked
-      // checkin (e.g. a 2-night minLos makes the very next night an
-      // invalid checkout) — split out from ruleBlocked below so it gets
-      // the same persistent muted soft-blocked treatment as an
-      // arrival/departure-blocked date, instead of looking like any other
-      // available day until the guest happens to hover it (per 86 Cannon,
-      // 2026-12-08). Still yields to showAsActive — hovering or
+      // Adds the disabled/unreachable exclusions minStayEndBlocked
+      // couldn't check yet when it was computed above (before either
+      // existed) — split out from ruleBlocked below so this gets the
+      // same persistent muted soft-blocked treatment as an arrival/
+      // departure-blocked date, instead of looking like any other
+      // available day until the guest happens to hover it (per 86
+      // Cannon, 2026-12-08). Still yields to showAsActive — hovering or
       // committing a LATER valid checkout that passes through this night
       // makes it a legitimate mid-stay night again; see softBlocked.
-      var minStayBlocked = !arrivalBlocked && pickingCheckout && !flags.isStart && !disabled &&
-        !unreachable && violatesMinStay(state.checkin, date);
+      var minStayBlocked = minStayEndBlocked && !disabled && !unreachable;
 
       // Blocked specifically by 86 Cannon's own Friday/Saturday-pairing
       // rule or by Cloudbeds' closedToDeparture on this exact date — kept
