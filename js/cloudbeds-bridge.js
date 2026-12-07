@@ -110,6 +110,11 @@
     adults: 2,
     calendarMonth: startOfMonth(new Date()),
     hoverPreview: null,
+    // Tracks whatever day the pointer is over, independent of
+    // hoverPreview above (which only applies while picking a checkout) —
+    // drives the closed-to-arrival hover notice, which matters most
+    // BEFORE any checkin is picked. See setHoverPreview/applyRangeHighlight.
+    hoverDate: null,
     // Rate/availability responses keyed by "<YYYY-MM>|<roomId|all>", so
     // flipping back to a previously-viewed month or room doesn't refetch.
     rateCache: {},
@@ -1005,6 +1010,21 @@
     return "This date requires a minimum stay of " + nights + " night" + (nights === 1 ? "" : "s") + ".";
   }
 
+  // Same wording Cloudbeds' own calendar shows when hovering a date
+  // that's closed to arrival but still has real inventory (e.g. 86
+  // Cannon's Dec 25 holiday blackout) — see isClosedToArrival.
+  var ARRIVAL_BLOCKED_TEXT = "You can't check in on this date, but stays including it may still be possible.";
+
+  // Surfaces the notice outside the normal render pass, for a click that
+  // was refused specifically because the date is closed to arrival (see
+  // selectDate) — intentionally skips renderCalendar/applyRangeHighlight,
+  // since nothing in the booking state actually changed and re-running
+  // that pass would just recompute the notice away again.
+  function showArrivalBlockedNotice() {
+    els.stayRuleNotice.textContent = ARRIVAL_BLOCKED_TEXT;
+    els.stayRuleNotice.hidden = false;
+  }
+
   // Single authoritative pass over the day cells already in the DOM —
   // active-range highlighting, rate/availability display, and (new)
   // checkout-reachability all live here together, in this order, so later
@@ -1090,10 +1110,14 @@
       // stay clickable in that role. flags.isEnd covers the committed
       // checkout too (pickingCheckout is already false by the render
       // after it's picked), so it doesn't lock back up the moment it's
-      // selected. closedToArrival gets the exact same exemption, for the
-      // exact same reason — see isClosedToArrival.
+      // selected.
       var isCheckoutCandidate = (pickingCheckout && !flags.isStart) || flags.isEnd;
-      var disabled = isPast || ((soldOut || arrivalBlocked) && !isCheckoutCandidate);
+      // arrivalBlocked is deliberately NOT part of `disabled` — a
+      // soft-blocked day needs real mouseenter/click events so it can
+      // show the "can't check in" notice (native :disabled suppresses
+      // both in most browsers). selectDate() refuses the pick itself
+      // instead and surfaces the notice there; see showArrivalBlockedNotice.
+      var disabled = isPast || (soldOut && !isCheckoutCandidate);
       btn.disabled = disabled;
 
       // Not reachable as a checkout from the current checkin (earlier
@@ -1181,12 +1205,26 @@
       var previewBlockedStayRule = !!previewCheckout &&
         (violatesWeekendPairing(state.checkin, previewCheckout) || previewBlockedByMinStay);
       var showStayNotice = previewBlockedStayRule && previewBlocked;
+
+      // Hovering a closed-to-arrival-but-available day while NOT mid
+      // checkout-pick (no checkin yet, or a committed range being
+      // restarted) — same scenario softBlocked covers in the per-cell
+      // loop above, just evaluated here for whichever single date the
+      // pointer is actually over right now. Never overlaps showStayNotice
+      // above: that one only fires while pickingCheckout is true, this
+      // one only while it's false.
+      var hoveredInfo = state.hoverDate ? getCachedDayInfo(state.hoverDate) : null;
+      var hoveredArrivalBlocked = !pickingCheckout && !!state.hoverDate &&
+        !!hoveredInfo && hoveredInfo.available !== false && hoveredInfo.closedToArrival === true;
+
       if (showStayNotice) {
         els.stayRuleNotice.textContent = previewBlockedByMinStay
           ? minStayNoticeText(checkinMinLos || 2)
           : WEEKEND_RULE_TEXT;
+      } else if (hoveredArrivalBlocked) {
+        els.stayRuleNotice.textContent = ARRIVAL_BLOCKED_TEXT;
       }
-      els.stayRuleNotice.hidden = !showStayNotice;
+      els.stayRuleNotice.hidden = !(showStayNotice || hoveredArrivalBlocked);
     } else {
       // Only Thursday/Friday/Saturday checkins can ever trigger 86
       // Cannon's own pairing rule for a stay under 3 nights (confirmed
@@ -1206,13 +1244,21 @@
   }
 
   function setHoverPreview(date) {
-    if (!state.checkin || state.checkout) return;
-    state.hoverPreview = date;
+    // hoverDate always tracks the pointer, independent of whether a
+    // checkin is picked — the closed-to-arrival notice in
+    // applyRangeHighlight needs it even before/outside an active
+    // checkout pick. hoverPreview (the range-preview coloring) stays
+    // scoped to that pick only, as before.
+    state.hoverDate = date;
+    if (state.checkin && !state.checkout) {
+      state.hoverPreview = date;
+    }
     applyRangeHighlight();
   }
 
   function clearHoverPreview() {
-    if (!state.hoverPreview) return;
+    if (!state.hoverDate && !state.hoverPreview) return;
+    state.hoverDate = null;
     state.hoverPreview = null;
     applyRangeHighlight();
   }
@@ -1255,20 +1301,32 @@
         // unavailable (applyRangeHighlight), and nothing is left to click.
         state.checkin = date;
         state.checkout = null;
+      } else {
+        // This date can serve neither role right now. When specifically
+        // because it's closed to arrival — a holiday mid-stay-only day
+        // like 86 Cannon's Dec 25 — say so, same wording Cloudbeds' own
+        // calendar shows on hover. Otherwise (e.g. closed to departure
+        // too, or an unrelated sold-out night) leave the current checkin
+        // pick alone silently, as before.
+        if (isClosedToArrival(date)) showArrivalBlockedNotice();
+        return;
       }
-      // else: this date can serve neither role right now (e.g. it's
-      // closed to both arrival and departure — a holiday mid-stay-only
-      // day like 86 Cannon's Dec 25) — leave the current checkin pick
-      // alone rather than silently jumping it somewhere invalid.
     } else {
       // No checkin yet, or a complete range already picked — always
-      // starts (or restarts) from here. (Re-clicking checkin while it's
-      // the only date picked is handled above instead.)
+      // starts (or restarts) from here, unless this date is itself
+      // closed to arrival, in which case refuse the pick and say why
+      // instead of silently seating it as checkin. (Re-clicking checkin
+      // while it's the only date picked is handled above instead.)
+      if (isClosedToArrival(date)) {
+        showArrivalBlockedNotice();
+        return;
+      }
       state.checkin = date;
       state.checkout = null;
     }
 
     state.hoverPreview = null;
+    state.hoverDate = null;
 
     renderCalendar();
     renderFooterInfo();
