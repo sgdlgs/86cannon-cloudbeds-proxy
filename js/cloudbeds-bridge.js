@@ -1150,7 +1150,9 @@
       numSpan.classList.toggle("is-available", !looksUnavailable && !softBlocked && !showAsActive);
 
       if (priceSpan) {
-        var showRate = !looksUnavailable && !softBlocked && info && info.rate != null;
+        // Soft-blocked days still show a price — only hard-unavailable
+        // days (sold out, past, unreachable) suppress it.
+        var showRate = !looksUnavailable && info && info.rate != null;
         priceSpan.textContent = showRate ? formatRate(info.rate) : "";
       }
     });

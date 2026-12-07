@@ -11,6 +11,10 @@
 //   independent of closedToArrival/closedToDeparture (a night can be fully
 //   stayable while closed to NEW arrivals or departures, e.g. a holiday
 //   blackout on just the ends of a stay).
+// - rate: the cheapest nightly rate among rooms with real inventory for
+//   that night, regardless of closedToArrival — a CTA night still has a
+//   real price, a guest just can't start a stay there. Not necessarily the
+//   same rate plan that drives minLos below.
 // - closedToArrival / closedToDeparture: Cloudbeds' own per-date arrival/
 //   departure restrictions. Only matter for picking THIS date as a check-in
 //   or check-out respectively — never for a date a stay merely passes
@@ -19,8 +23,8 @@
 //   date (e.g. a 2-night minimum on weekend arrivals).
 // - roomId omitted/empty -> property-wide: each field aggregated across every
 //   room type (available if ANY room has inventory; closed flags only hold
-//   if EVERY room agrees; rate/minLos are the best among arrival-usable
-//   rooms).
+//   if EVERY room agrees; rate is the cheapest among rooms with inventory;
+//   minLos is the best among arrival-usable rooms).
 // - roomId given -> scoped to that one room type only (same accommodation_types
 //   value the widget already sends to Cloudbeds' reservation form).
 //
@@ -315,7 +319,7 @@ function mockDays(start, end, roomId) {
 // closedToDeparture are judged independently (neither depends on which
 // rate plan a guest ends up booking).
 function shapeDays(ratePlans) {
-  var byRoomDate = {}; // "<roomTypeID>|<date>" -> { date, best, hasAnyInventory, closedToDeparture }
+  var byRoomDate = {}; // "<roomTypeID>|<date>" -> { date, bestArrival, bestAny, hasAnyInventory, closedToDeparture }
 
   ratePlans.forEach(function (plan) {
     (plan.roomRateDetailed || []).forEach(function (entry) {
@@ -323,7 +327,8 @@ function shapeDays(ratePlans) {
       if (!byRoomDate[key]) {
         byRoomDate[key] = {
           date: entry.date,
-          best: null,
+          bestArrival: null,
+          bestAny: null,
           hasAnyInventory: false,
           closedToDeparture: true
         };
@@ -336,15 +341,24 @@ function shapeDays(ratePlans) {
       // across every rate plan regardless of hasInventory.
       if (!entry.closedToDeparture) row.closedToDeparture = false;
 
-      // On an exact rate tie between two plans (seen live: a promo plan
-      // and a minimum-stay-waived plan both landing on the same price),
-      // keep the plan with the STRICTER (higher) minLos — showing too
-      // short a minimum stay is the riskier mistake, since it's a promise
-      // Cloudbeds' own checkout might not honor.
-      if (hasInventory && !entry.closedToArrival && (!row.best ||
-          entry.totalRate < row.best.totalRate ||
-          (entry.totalRate === row.best.totalRate && entry.minLos > row.best.minLos))) {
-        row.best = entry;
+      // bestAny drives the displayed price for the night regardless of
+      // arrival eligibility — a CTA night (e.g. a holiday blackout) still
+      // has a real nightly rate, a guest just can't START their stay there.
+      if (hasInventory && (!row.bestAny || entry.totalRate < row.bestAny.totalRate)) {
+        row.bestAny = entry;
+      }
+
+      // bestArrival drives closedToArrival/minLos — only entries a guest
+      // could actually arrive into. On an exact rate tie between two plans
+      // (seen live: a promo plan and a minimum-stay-waived plan both
+      // landing on the same price), keep the plan with the STRICTER
+      // (higher) minLos — showing too short a minimum stay is the riskier
+      // mistake, since it's a promise Cloudbeds' own checkout might not
+      // honor.
+      if (hasInventory && !entry.closedToArrival && (!row.bestArrival ||
+          entry.totalRate < row.bestArrival.totalRate ||
+          (entry.totalRate === row.bestArrival.totalRate && entry.minLos > row.bestArrival.minLos))) {
+        row.bestArrival = entry;
       }
     });
   });
@@ -368,11 +382,13 @@ function shapeDays(ratePlans) {
 
     if (row.hasAnyInventory) day.available = true;
     if (!row.closedToDeparture) day.closedToDeparture = false;
-    if (row.best) {
+    if (row.bestAny && (day.rate === null || row.bestAny.totalRate < day.rate)) {
+      day.rate = row.bestAny.totalRate;
+    }
+    if (row.bestArrival) {
       day.closedToArrival = false;
-      if (day.rate === null || row.best.totalRate < day.rate) {
-        day.rate = row.best.totalRate;
-        day.minLos = row.best.minLos;
+      if (day.minLos === null || row.bestArrival.minLos < day.minLos) {
+        day.minLos = row.bestArrival.minLos;
       }
     }
   });

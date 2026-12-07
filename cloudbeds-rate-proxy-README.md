@@ -32,11 +32,12 @@ Response:
 ```
 
 `available` is purely about inventory — whether the night can be occupied at
-all. `closedToArrival`/`closedToDeparture` are Cloudbeds' own per-date
-restrictions on starting or ending a stay there (the Dec 25 example above:
-real inventory, but blocked on both ends — a guest can still stay through it,
-just not arrive or depart on it). `minLos` is Cloudbeds' minimum-length-of-
-stay if checking in on that date.
+all. `rate` is the night's price regardless of arrival eligibility — the Dec
+25 example above still carries its real rate even though it's closed on both
+ends. `closedToArrival`/`closedToDeparture` are Cloudbeds' own per-date
+restrictions on starting or ending a stay there (a guest can still stay
+through a blocked night, just not arrive or depart on it). `minLos` is
+Cloudbeds' minimum-length-of-stay if checking in on that date.
 
 ## Setup
 
