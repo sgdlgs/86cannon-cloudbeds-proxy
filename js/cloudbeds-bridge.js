@@ -1167,23 +1167,34 @@
       var unreachable = !arrivalBlocked && pickingCheckout && !flags.isStart && !disabled &&
         (date < state.checkin || rangeHasUnavailableDay(state.checkin, date));
 
-      // Blocked specifically by a stay-length rule (86 Cannon's own
-      // Friday/Saturday pairing, or Cloudbeds' own minimum-length-of-stay
-      // for the picked checkin) or by Cloudbeds' closedToDeparture on this
-      // exact date — kept separate from `unreachable` above on purpose
-      // (confirmed live, 2026-11-30: a guest flagged the shared
-      // strikethrough treatment as actively misleading here, since this
-      // night genuinely has availability and a real price — it's only
-      // unreachable as THIS particular checkout, not sold out). Gets the
-      // same not-allowed cursor and restart-as-new-checkin click behavior
-      // as `unreachable` (via is-range-blocked, already used for the
-      // hover-preview cursor elsewhere in this function) but never the
-      // sold-out/past visual treatment below, and its price still shows.
-      // Excludes arrivalBlocked for the same reason as `unreachable`.
+      // Blocked by Cloudbeds' own minimum-length-of-stay for the picked
+      // checkin (e.g. a 2-night minLos makes the very next night an
+      // invalid checkout) — split out from ruleBlocked below so it gets
+      // the same persistent muted soft-blocked treatment as an
+      // arrival/departure-blocked date, instead of looking like any other
+      // available day until the guest happens to hover it (per 86 Cannon,
+      // 2026-12-08). Still yields to showAsActive — hovering or
+      // committing a LATER valid checkout that passes through this night
+      // makes it a legitimate mid-stay night again; see softBlocked.
+      var minStayBlocked = !arrivalBlocked && pickingCheckout && !flags.isStart && !disabled &&
+        !unreachable && violatesMinStay(state.checkin, date);
+
+      // Blocked specifically by 86 Cannon's own Friday/Saturday-pairing
+      // rule or by Cloudbeds' closedToDeparture on this exact date — kept
+      // separate from `unreachable` above on purpose (confirmed live,
+      // 2026-11-30: a guest flagged the shared strikethrough treatment as
+      // actively misleading here, since this night genuinely has
+      // availability and a real price — it's only unreachable as THIS
+      // particular checkout, not sold out). Gets the same not-allowed
+      // cursor and restart-as-new-checkin click behavior as `unreachable`
+      // (via is-range-blocked, already used for the hover-preview cursor
+      // elsewhere in this function) but never the sold-out/past visual
+      // treatment below, and its price still shows. Excludes
+      // arrivalBlocked for the same reason as `unreachable`, and excludes
+      // minStayBlocked since that gets the soft-blocked treatment instead.
       var ruleBlocked = !arrivalBlocked && pickingCheckout && !flags.isStart && !disabled &&
-        !unreachable && (
+        !unreachable && !minStayBlocked && (
           violatesWeekendPairing(state.checkin, date) ||
-          violatesMinStay(state.checkin, date) ||
           isClosedToDeparture(date)
         );
       btn.classList.toggle("is-range-blocked", hoverBlocked || ruleBlocked);
@@ -1191,23 +1202,24 @@
 
       // Hard "looks unavailable" treatment (strikethrough) — past, sold
       // out (even when still clickable as a checkout), or unreachable as
-      // a checkout. Deliberately excludes `ruleBlocked` — see above.
+      // a checkout. Deliberately excludes `ruleBlocked`/`minStayBlocked` —
+      // see above.
       var looksUnavailable = isPast || soldOut || unreachable;
 
-      // Soft-blocked whenever it's arrival-blocked and NOT currently
-      // showing as part of an active range (hovered or committed) —
-      // once showAsActive is true, is-active-mid already communicates
-      // "this night is included in a valid stay," so stacking the muted
-      // soft-blocked look on top would just read as inconsistent with
-      // its neighbors for no new information (per 86 Cannon, 2026-12-08:
-      // dropped the earlier stacking in favor of one class winning
-      // outright). Still defers to `is-disabled` for a day that's ALSO
-      // past or fully sold out (looksUnavailable) — those are the more
-      // fundamental reason it can't be used at all. Gets its own
-      // dedicated class instead of `is-disabled` (per 86 Cannon,
-      // 2026-12-07) so it can be styled separately — muted, but no
-      // line-through.
-      var softBlocked = !looksUnavailable && arrivalBlocked && !showAsActive;
+      // Soft-blocked whenever it's arrival-blocked, or blocked by the
+      // checkin's own minLos, and NOT currently showing as part of an
+      // active range (hovered or committed) — once showAsActive is true,
+      // is-active-mid already communicates "this night is included in a
+      // valid stay," so stacking the muted soft-blocked look on top would
+      // just read as inconsistent with its neighbors for no new
+      // information (per 86 Cannon, 2026-12-08: dropped the earlier
+      // stacking in favor of one class winning outright). Still defers to
+      // `is-disabled` for a day that's ALSO past or fully sold out
+      // (looksUnavailable) — those are the more fundamental reason it
+      // can't be used at all. Gets its own dedicated class instead of
+      // `is-disabled` (per 86 Cannon, 2026-12-07) so it can be styled
+      // separately — muted, but no line-through.
+      var softBlocked = !looksUnavailable && (arrivalBlocked || minStayBlocked) && !showAsActive;
 
       cell.classList.toggle("is-disabled", looksUnavailable && !showAsActive);
       cell.classList.toggle("is-soft-blocked", softBlocked);
